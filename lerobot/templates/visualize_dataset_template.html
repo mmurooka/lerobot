@@ -139,11 +139,23 @@
             </div>
         </div>
 
+        {% if gaze_overlay %}
+        <div class="text-sm mb-3 flex gap-3 items-center">
+            <label><input type="checkbox" id="gaze-enabled" checked> Tobii gaze overlay</label>
+            <label>Coordinates:
+                <select id="gaze-coordinates" class="bg-slate-800 rounded p-1">
+                    <option value="normalized">Normalized (0–1)</option>
+                    <option value="pixels">Pixels</option>
+                </select>
+            </label>
+            <span id="gaze-readout" class="font-mono"></span>
+        </div>
+        {% endif %}
         <div class="flex flex-wrap gap-x-2 gap-y-6">
             {% for video_info in videos_info %}
             <div x-show="!videoCodecError && videosKeysSelected.includes('{{ video_info.filename }}')" class="max-w-96 relative">
                 <p class="absolute inset-x-0 -top-4 text-sm text-gray-300 bg-gray-800 px-2 rounded-t-xl truncate">{{ video_info.filename }}</p>
-                <video muted loop type="video/mp4" class="object-contain w-full h-full" @canplaythrough="videoCanPlay" @timeupdate="() => {
+                <video data-camera="{{ video_info.filename }}" muted loop type="video/mp4" class="object-contain w-full h-full" @canplaythrough="videoCanPlay" @timeupdate="() => {
                     if (video.duration) {
                       const time = video.currentTime;
                       const pc = (100 / video.duration) * time;
@@ -164,6 +176,9 @@
                     <source src="{{ video_info.url }}">
                     Your browser does not support the video tag.
                 </video>
+                {% if gaze_overlay and video_info.filename == 'observation.image.tobii' %}
+                <canvas id="gaze-overlay" aria-label="Tobii gaze point" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none"></canvas>
+                {% endif %}
             </div>
             {% endfor %}
         </div>
@@ -287,6 +302,71 @@
 		window.parent.postMessage({ queryString: searchParams.toString() }, parentOrigin);
     </script>
 
+    {% if gaze_overlay %}
+    <script>
+        // Encoded video frame n corresponds to parquet row n. Use the Tobii
+        // video's presented frame time, not another camera's timeupdate event.
+        (() => {
+            const gaze = {{ gaze_overlay | tojson }};
+            const video = document.querySelector('video[data-camera="observation.image.tobii"]');
+            const canvas = document.getElementById('gaze-overlay');
+            if (!video || !canvas) return;
+            const enabled = document.getElementById('gaze-enabled');
+            const coordinates = document.getElementById('gaze-coordinates');
+            const readout = document.getElementById('gaze-readout');
+            let presentedTime = 0;
+            function draw(time = presentedTime) {
+                presentedTime = time;
+                const rect = video.getBoundingClientRect();
+                const dpr = window.devicePixelRatio || 1;
+                canvas.width = Math.round(rect.width * dpr);
+                canvas.height = Math.round(rect.height * dpr);
+                const ctx = canvas.getContext('2d');
+                ctx.scale(dpr, dpr);
+                const frame = Math.max(0, Math.min(gaze.points.length - 1, Math.floor(time * gaze.fps + 1e-6)));
+                const point = gaze.points[frame];
+                if (!point || !video.videoWidth || !video.videoHeight) {
+                    readout.textContent = `frame ${frame}: gaze unavailable`;
+                    return;
+                }
+                const x = coordinates.value === 'normalized' ? point[0] * video.videoWidth : point[0];
+                const y = coordinates.value === 'normalized' ? point[1] * video.videoHeight : point[1];
+                readout.textContent = `frame ${frame}: (${x.toFixed(1)}, ${y.toFixed(1)}) px`;
+                if (!enabled.checked || x < 0 || y < 0 || x >= video.videoWidth || y >= video.videoHeight) return;
+                // Match object-fit: contain, including the letterbox around Tobii.
+                const scale = Math.min(rect.width / video.videoWidth, rect.height / video.videoHeight);
+                const cx = (rect.width - video.videoWidth * scale) / 2 + x * scale;
+                const cy = (rect.height - video.videoHeight * scale) / 2 + y * scale;
+                ctx.beginPath();
+                ctx.arc(cx, cy, 9, 0, Math.PI * 2);
+                ctx.strokeStyle = 'black';
+                ctx.lineWidth = 5;
+                ctx.stroke();
+                ctx.strokeStyle = '#ffeb00';
+                ctx.lineWidth = 3;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+                ctx.fillStyle = '#ffeb00';
+                ctx.fill();
+            }
+            if ('requestVideoFrameCallback' in video) {
+                const onFrame = (_, metadata) => {
+                    draw(metadata.mediaTime);
+                    video.requestVideoFrameCallback(onFrame);
+                };
+                video.requestVideoFrameCallback(onFrame);
+            } else {
+                video.addEventListener('timeupdate', () => draw(video.currentTime));
+            }
+            video.addEventListener('seeked', () => draw(video.currentTime));
+            video.addEventListener('loadeddata', () => draw(video.currentTime));
+            enabled.addEventListener('change', () => draw());
+            coordinates.addEventListener('change', () => draw());
+            new ResizeObserver(() => draw()).observe(video);
+        })();
+    </script>
+    {% endif %}
     <script>
         function createAlpineData() {
             return {

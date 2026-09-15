@@ -222,9 +222,29 @@ def run_server(
             episode_data_csv_str=episode_data_csv_str,
             columns=columns,
             ignored_columns=ignored_columns,
+            gaze_overlay=get_episode_gaze_overlay(dataset, episode_id),
         )
 
     app.run(host=host, port=port)
+
+
+def get_episode_gaze_overlay(dataset, episode_index):
+    """Read gaze independently of the graph's dtype filter, including validity flags."""
+    key = "observation.gaze.2d"
+    if not isinstance(dataset, LeRobotDataset) or key not in dataset.features:
+        return None
+    path = dataset.root / dataset.meta.get_data_file_path(episode_index)
+    columns = [key]
+    valid_key = "observation.gaze.2d_valid"
+    if valid_key in dataset.features:
+        columns.append(valid_key)
+    data = pd.read_parquet(path, columns=columns)
+    points = []
+    for _, row in data.iterrows():
+        xy = np.asarray(row[key]).reshape(-1)
+        valid = bool(np.asarray(row[valid_key]).item()) if valid_key in columns else True
+        points.append(xy.tolist() if valid and xy.size == 2 and np.isfinite(xy).all() else None)
+    return {"points": points, "fps": dataset.fps}
 
 
 def get_ep_csv_fname(episode_id: int):
